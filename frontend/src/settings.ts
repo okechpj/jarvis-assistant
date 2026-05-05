@@ -19,9 +19,7 @@ interface StatusResponse {
   server_port: number;
   uptime_seconds: number;
   env_keys_set: {
-    anthropic: boolean;
-    fish_audio: boolean;
-    fish_voice_id: boolean;
+    groq: boolean;
     user_name: string;
   };
 }
@@ -39,7 +37,7 @@ interface PreferencesResponse {
 let panelEl: HTMLElement | null = null;
 let isOpen = false;
 let isFirstTimeSetup = false;
-let setupStep = 0; // 0=anthropic, 1=fish, 2=name, 3=done
+let setupStep = 0; // 0=google, 1=name, 2=done
 
 // ---------------------------------------------------------------------------
 // API helpers
@@ -83,28 +81,19 @@ function buildPanelHTML(): string {
           <h3>API Keys</h3>
 
           <div class="settings-field">
-            <label>Anthropic API Key</label>
+            <label>Groq API Key</label>
             <div class="settings-input-row">
-              <input type="password" id="input-anthropic-key" placeholder="sk-ant-..." />
-              <button class="settings-btn" id="btn-test-anthropic">Test</button>
-              <span class="status-dot" id="status-anthropic"></span>
+              <input type="password" id="input-google-key" placeholder="gsk_..." />
+              <button class="settings-btn" id="btn-test-google">Test</button>
+              <span class="status-dot" id="status-google"></span>
             </div>
           </div>
 
           <div class="settings-field">
-            <label>Fish Audio API Key</label>
+            <label>Piper TTS Model Path</label>
             <div class="settings-input-row">
-              <input type="password" id="input-fish-key" placeholder="Fish Audio key..." />
-              <button class="settings-btn" id="btn-test-fish">Test</button>
-              <span class="status-dot" id="status-fish"></span>
-            </div>
-          </div>
-
-          <div class="settings-field">
-            <label>Fish Voice ID</label>
-            <div class="settings-input-row">
-              <input type="text" id="input-fish-voice-id" placeholder="612b878b113047d9a770c069c8b4fdfe" />
-              <button class="settings-btn" id="btn-save-voice-id">Save</button>
+              <input type="text" id="input-piper-model" placeholder="jarvis-medium.onnx" />
+              <button class="settings-btn" id="btn-save-piper">Save</button>
             </div>
           </div>
 
@@ -214,9 +203,7 @@ async function loadStatus() {
     const serverDetail = document.getElementById("status-server-detail");
     if (serverDetail) serverDetail.textContent = `port ${status.server_port} | up ${formatUptime(status.uptime_seconds)}`;
 
-    // API key status dots
-    setDotStatus("status-anthropic", status.env_keys_set.anthropic ? "green" : "red");
-    setDotStatus("status-fish", status.env_keys_set.fish_audio ? "green" : "red");
+    setDotStatus("status-google", status.env_keys_set.groq ? "green" : "red");
 
     // System info
     const memEl = document.getElementById("sysinfo-memory");
@@ -257,47 +244,30 @@ function wireEvents() {
 
   // Save keys
   document.getElementById("btn-save-keys")?.addEventListener("click", async () => {
-    const anthropicKey = (document.getElementById("input-anthropic-key") as HTMLInputElement).value.trim();
-    const fishKey = (document.getElementById("input-fish-key") as HTMLInputElement).value.trim();
-
-    if (anthropicKey) {
-      await apiPost("/api/settings/keys", { key_name: "ANTHROPIC_API_KEY", key_value: anthropicKey });
-    }
-    if (fishKey) {
-      await apiPost("/api/settings/keys", { key_name: "FISH_API_KEY", key_value: fishKey });
+    const googleKey = (document.getElementById("input-google-key") as HTMLInputElement).value.trim();
+    if (googleKey) {
+      await apiPost("/api/settings/keys", { key_name: "GROQ_API_KEY", key_value: googleKey });
     }
     await loadStatus();
   });
 
-  // Save voice ID
-  document.getElementById("btn-save-voice-id")?.addEventListener("click", async () => {
-    const voiceId = (document.getElementById("input-fish-voice-id") as HTMLInputElement).value.trim();
-    if (voiceId) {
-      await apiPost("/api/settings/keys", { key_name: "FISH_VOICE_ID", key_value: voiceId });
+  // Save piper model path
+  document.getElementById("btn-save-piper")?.addEventListener("click", async () => {
+    const model = (document.getElementById("input-piper-model") as HTMLInputElement).value.trim();
+    if (model) {
+      await apiPost("/api/settings/keys", { key_name: "PIPER_MODEL", key_value: model });
     }
   });
 
-  // Test Anthropic
-  document.getElementById("btn-test-anthropic")?.addEventListener("click", async () => {
-    setDotStatus("status-anthropic", "yellow");
-    const key = (document.getElementById("input-anthropic-key") as HTMLInputElement).value.trim();
+  // Test Google
+  document.getElementById("btn-test-google")?.addEventListener("click", async () => {
+    setDotStatus("status-google", "yellow");
+    const key = (document.getElementById("input-google-key") as HTMLInputElement).value.trim();
     try {
-      const result = await apiPost<{ valid: boolean; error?: string }>("/api/settings/test-anthropic", { key_value: key || undefined });
-      setDotStatus("status-anthropic", result.valid ? "green" : "red");
+      const result = await apiPost<{ valid: boolean; error?: string }>("/api/settings/test-groq", { key_value: key || undefined });
+      setDotStatus("status-google", result.valid ? "green" : "red");
     } catch {
-      setDotStatus("status-anthropic", "red");
-    }
-  });
-
-  // Test Fish
-  document.getElementById("btn-test-fish")?.addEventListener("click", async () => {
-    setDotStatus("status-fish", "yellow");
-    const key = (document.getElementById("input-fish-key") as HTMLInputElement).value.trim();
-    try {
-      const result = await apiPost<{ valid: boolean; error?: string }>("/api/settings/test-fish", { key_value: key || undefined });
-      setDotStatus("status-fish", result.valid ? "green" : "red");
-    } catch {
-      setDotStatus("status-fish", "red");
+      setDotStatus("status-google", "red");
     }
   });
 
@@ -338,17 +308,15 @@ function showSetupStep(step: number) {
     const el = document.getElementById(id);
     if (!el) return;
     if (step === 0 && i === 0) el.style.display = "";
-    else if (step === 1 && i === 0) el.style.display = "";
-    else if (step === 2 && i === 2) el.style.display = "";
-    else if (step === 3) el.style.display = "";
+    else if (step === 1 && i === 2) el.style.display = "";
+    else if (step === 2) el.style.display = "";
     else el.style.display = "none";
   });
 
   const nextBtn = document.getElementById("btn-setup-next");
   if (nextBtn) {
-    if (step === 0) nextBtn.textContent = "Next: Test Keys";
-    else if (step === 1) nextBtn.textContent = "Next: Set Your Name";
-    else if (step === 2) nextBtn.textContent = "Finish Setup";
+    if (step === 0) nextBtn.textContent = "Next: Set Your Name";
+    else if (step === 1) nextBtn.textContent = "Finish Setup";
     else nextBtn.style.display = "none";
   }
 }
@@ -400,7 +368,7 @@ export async function openSettings() {
   await loadPreferences();
 
   // Check for first-time setup
-  if (status && !status.env_keys_set.anthropic) {
+  if (status && !status.env_keys_set.groq) {
     enterSetupMode();
   }
 }
@@ -424,7 +392,7 @@ export function isSettingsOpen(): boolean {
 export async function checkFirstTimeSetup(): Promise<boolean> {
   try {
     const status = await apiGet<StatusResponse>("/api/settings/status");
-    if (!status.env_keys_set.anthropic) {
+    if (!status.env_keys_set.groq) {
       openSettings();
       return true;
     }

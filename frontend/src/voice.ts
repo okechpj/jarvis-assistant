@@ -106,16 +106,26 @@ export function createVoiceInput(
 export interface AudioPlayer {
   enqueue(base64: string): Promise<void>;
   stop(): void;
-  getAnalyser(): AnalyserNode;
+  getAnalyser(): AnalyserNode | null;
   onFinished(cb: () => void): void;
 }
 
 export function createAudioPlayer(): AudioPlayer {
-  const audioCtx = new AudioContext();
-  const analyser = audioCtx.createAnalyser();
-  analyser.fftSize = 256;
-  analyser.smoothingTimeConstant = 0.8;
-  analyser.connect(audioCtx.destination);
+  let audioCtx: AudioContext | null = null;
+  let analyser: AnalyserNode | null = null;
+  let freqBinCount = 128;
+
+  function getCtx(): AudioContext {
+    if (!audioCtx) {
+      audioCtx = new AudioContext();
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.8;
+      analyser.connect(audioCtx.destination);
+      freqBinCount = analyser.frequencyBinCount;
+    }
+    return audioCtx;
+  }
 
   const queue: AudioBuffer[] = [];
   let isPlaying = false;
@@ -131,16 +141,15 @@ export function createAudioPlayer(): AudioPlayer {
     }
 
     isPlaying = true;
+    const ctx = getCtx();
     const buffer = queue.shift()!;
-    const source = audioCtx.createBufferSource();
+    const source = ctx.createBufferSource();
     source.buffer = buffer;
-    source.connect(analyser);
+    source.connect(analyser!);
     currentSource = source;
 
     source.onended = () => {
-      if (currentSource === source) {
-        playNext();
-      }
+      if (currentSource === source) playNext();
     };
 
     source.start();
@@ -148,23 +157,18 @@ export function createAudioPlayer(): AudioPlayer {
 
   return {
     async enqueue(base64: string) {
-      // Resume audio context (browser autoplay policy)
-      if (audioCtx.state === "suspended") {
-        await audioCtx.resume();
-      }
+      const ctx = getCtx();
+      if (ctx.state === "suspended") await ctx.resume();
 
       try {
         const binary = atob(base64);
         const bytes = new Uint8Array(binary.length);
-        for (let i = 0; i < binary.length; i++) {
-          bytes[i] = binary.charCodeAt(i);
-        }
-        const audioBuffer = await audioCtx.decodeAudioData(bytes.buffer.slice(0));
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        const audioBuffer = await ctx.decodeAudioData(bytes.buffer.slice(0));
         queue.push(audioBuffer);
         if (!isPlaying) playNext();
       } catch (err) {
         console.error("[audio] decode error:", err);
-        // Skip bad audio, continue
         if (!isPlaying && queue.length > 0) playNext();
       }
     },
@@ -172,18 +176,14 @@ export function createAudioPlayer(): AudioPlayer {
     stop() {
       queue.length = 0;
       if (currentSource) {
-        try {
-          currentSource.stop();
-        } catch {
-          // Already stopped
-        }
+        try { currentSource.stop(); } catch { /* already stopped */ }
         currentSource = null;
       }
       isPlaying = false;
     },
 
     getAnalyser() {
-      return analyser;
+      return analyser; // null until first user gesture triggers getCtx()
     },
 
     onFinished(cb: () => void) {

@@ -32,8 +32,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-import anthropic
 import httpx
+from groq import AsyncGroq
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -60,10 +60,8 @@ log = logging.getLogger("jarvis")
 # Config
 # ---------------------------------------------------------------------------
 
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
-FISH_API_KEY = os.getenv("FISH_API_KEY", "")
-FISH_VOICE_ID = os.getenv("FISH_VOICE_ID", "612b878b113047d9a770c069c8b4fdfe")  # JARVIS (MCU)
-FISH_API_URL = "https://api.fish.audio/v1/tts"
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GROQ_MODEL = "llama-3.3-70b-versatile"
 USER_NAME = os.getenv("USER_NAME", "sir")
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -636,34 +634,36 @@ def apply_speech_corrections(text: str) -> str:
 # LLM Intent Classifier (replaces keyword-based action detection)
 # ---------------------------------------------------------------------------
 
-async def classify_intent(text: str, client: anthropic.AsyncAnthropic) -> dict:
-    """Classify every user message using Haiku LLM.
+async def classify_intent(text: str, client: AsyncGroq) -> dict:
+    """Classify every user message using Groq.
 
     Returns: {"action": "open_terminal|browse|build|chat", "target": "description"}
     """
     try:
-        response = await client.messages.create(
-            model="claude-haiku-4-5-20251001",
+        response = await client.chat.completions.create(
+            model=GROQ_MODEL,
             max_tokens=100,
-            system=(
-                "Classify this voice command. The user is talking to JARVIS, an AI assistant that can:\n"
-                "- Open Terminal and run Claude Code (coding AI tool)\n"
-                "- Open Chrome browser for web searches and URLs\n"
-                "- Build software projects via Claude Code in Terminal\n"
-                "- Research topics by opening Chrome search\n\n"
-                "Note: speech-to-text may produce errors like \"Cloud\" for \"Claude\", "
-                "\"Travis\" for \"JARVIS\", \"clock code\" for \"Claude Code\".\n\n"
-                "Return ONLY valid JSON: {\"action\": \"open_terminal|browse|build|chat\", "
-                "\"target\": \"description of what to do\"}\n"
-                "open_terminal = user wants to open terminal or launch Claude Code\n"
-                "browse = user wants to search the web, look something up, visit a URL\n"
-                "build = user wants to create/build a software project\n"
-                "chat = just conversation, questions, or anything else\n"
-                "If unclear, default to \"chat\"."
-            ),
-            messages=[{"role": "user", "content": text}],
+            messages=[
+                {"role": "system", "content": (
+                    "Classify this voice command. The user is talking to JARVIS, an AI assistant that can:\n"
+                    "- Open Terminal and run Claude Code (coding AI tool)\n"
+                    "- Open Chrome browser for web searches and URLs\n"
+                    "- Build software projects via Claude Code in Terminal\n"
+                    "- Research topics by opening Chrome search\n\n"
+                    "Note: speech-to-text may produce errors like \"Cloud\" for \"Claude\", "
+                    "\"Travis\" for \"JARVIS\", \"clock code\" for \"Claude Code\".\n\n"
+                    "Return ONLY valid JSON: {\"action\": \"open_terminal|browse|build|chat\", "
+                    "\"target\": \"description of what to do\"}\n"
+                    "open_terminal = user wants to open terminal or launch Claude Code\n"
+                    "browse = user wants to search the web, look something up, visit a URL\n"
+                    "build = user wants to create/build a software project\n"
+                    "chat = just conversation, questions, or anything else\n"
+                    "If unclear, default to \"chat\"."
+                )},
+                {"role": "user", "content": text},
+            ],
         )
-        raw = response.content[0].text.strip()
+        raw = response.choices[0].message.content.strip()
         if raw.startswith("```"):
             raw = raw.split("\n", 1)[1].rsplit("```", 1)[0].strip()
         data = json.loads(raw)
@@ -944,25 +944,27 @@ async def _execute_prompt_project(project_name: str, prompt: str, work_session: 
             dispatch_registry.update_status(dispatch_id, "failed" if full_response else "timeout", response=full_response or "")
             msg = f"Sir, I ran into an issue with {project_name}. {full_response[:150] if full_response else 'No response received.'}"
         else:
-            # Summarize via Haiku — don't read word for word
-            if anthropic_client:
+            # Summarize via Gemini — don't read word for word
+            if groq_client:
                 try:
-                    summary = await anthropic_client.messages.create(
-                        model="claude-haiku-4-5-20251001",
+                    summary = await groq_client.chat.completions.create(
+                        model=GROQ_MODEL,
                         max_tokens=150,
-                        system=(
-                            "You are JARVIS reporting back on what you found or built in a project. "
-                            "Speak in first person — 'I found', 'I built', 'I reviewed'. "
-                            "Start with 'Sir, ' to get the user's attention. "
-                            "Be specific but concise — highlight the key findings or actions taken. "
-                            "If there are multiple items, give the count and top 2-3 briefly. "
-                            "End by asking how the user wants to proceed. "
-                            "NEVER read out URLs or localhost addresses. NEVER say 'Claude Code'. "
-                            "2-3 sentences max. No markdown. Natural spoken voice."
-                        ),
-                        messages=[{"role": "user", "content": f"Project: {project_name}\nClaude Code reported:\n{full_response[:3000]}"}],
+                        messages=[
+                            {"role": "system", "content": (
+                                "You are JARVIS reporting back on what you found or built in a project. "
+                                "Speak in first person — 'I found', 'I built', 'I reviewed'. "
+                                "Start with 'Sir, ' to get the user's attention. "
+                                "Be specific but concise — highlight the key findings or actions taken. "
+                                "If there are multiple items, give the count and top 2-3 briefly. "
+                                "End by asking how the user wants to proceed. "
+                                "NEVER read out URLs or localhost addresses. NEVER say 'Claude Code'. "
+                                "2-3 sentences max. No markdown. Natural spoken voice."
+                            )},
+                            {"role": "user", "content": f"Project: {project_name}\nClaude Code reported:\n{full_response[:3000]}"},
+                        ],
                     )
-                    msg = summary.content[0].text
+                    msg = summary.choices[0].message.content
                 except Exception:
                     msg = f"Sir, {project_name} finished. Here's the gist: {full_response[:200]}"
             else:
@@ -1013,15 +1015,17 @@ async def self_work_and_notify(session: WorkSession, prompt: str, ws):
         log.info(f"Background work complete ({len(full_response)} chars)")
 
         # Summarize and speak
-        if anthropic_client and full_response:
+        if groq_client and full_response:
             try:
-                summary = await anthropic_client.messages.create(
-                    model="claude-haiku-4-5-20251001",
+                summary = await groq_client.chat.completions.create(
+                    model=GROQ_MODEL,
                     max_tokens=100,
-                    system="You are JARVIS. Summarize what you just completed in 1 sentence. First person — 'I built', 'I set up'. No markdown. Never say 'Claude Code'.",
-                    messages=[{"role": "user", "content": f"Claude Code completed:\n{full_response[:2000]}"}],
+                    messages=[
+                        {"role": "system", "content": "You are JARVIS. Summarize what you just completed in 1 sentence. First person — 'I built', 'I set up'. No markdown. Never say 'Claude Code'."},
+                        {"role": "user", "content": f"Claude Code completed:\n{full_response[:2000]}"},
+                    ],
                 )
-                msg = summary.content[0].text
+                msg = summary.choices[0].message.content
             except Exception:
                 msg = "Work is complete, sir."
 
@@ -1043,36 +1047,56 @@ _last_greeting_time: float = 0
 
 
 # ---------------------------------------------------------------------------
-# TTS (Fish Audio)
+# TTS (local piper)
 # ---------------------------------------------------------------------------
 
-async def synthesize_speech(text: str) -> Optional[bytes]:
-    """Generate speech audio from text using Fish Audio TTS."""
-    if not FISH_API_KEY:
-        log.warning("FISH_API_KEY not set, skipping TTS")
-        return None
+PIPER_MODEL = os.getenv("PIPER_MODEL", str(Path(__file__).parent / "jarvis-medium.onnx"))
+PIPER_SAMPLE_RATE = int(os.getenv("PIPER_SAMPLE_RATE", "22050"))
+PIPER_LENGTH_SCALE = os.getenv("PIPER_LENGTH_SCALE", "0.85").split()[0]  # strip inline comments
 
+
+def _pcm_to_wav(pcm: bytes, sample_rate: int = 22050, channels: int = 1, bit_depth: int = 16) -> bytes:
+    """Wrap raw PCM bytes in a WAV container so browsers can decode it."""
+    import struct
+    byte_rate = sample_rate * channels * bit_depth // 8
+    block_align = channels * bit_depth // 8
+    data_size = len(pcm)
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF", 36 + data_size, b"WAVE",
+        b"fmt ", 16, 1, channels, sample_rate,
+        byte_rate, block_align, bit_depth,
+        b"data", data_size,
+    )
+    return header + pcm
+
+
+async def synthesize_speech(text: str) -> Optional[bytes]:
+    """Generate speech audio locally using piper, returned as WAV bytes."""
     try:
-        async with httpx.AsyncClient(timeout=15.0) as http:
-            response = await http.post(
-                FISH_API_URL,
-                headers={
-                    "Authorization": f"Bearer {FISH_API_KEY}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "text": text,
-                    "reference_id": FISH_VOICE_ID,
-                    "format": "mp3",
-                },
-            )
-            if response.status_code == 200:
-                _session_tokens["tts_calls"] += 1
-                _append_usage_entry(0, 0, "tts")
-                return response.content
-            else:
-                log.error(f"TTS error: {response.status_code}")
-                return None
+        proc = await asyncio.create_subprocess_exec(
+            "piper", "--model", PIPER_MODEL, "--output-raw",
+            "--length_scale", PIPER_LENGTH_SCALE,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        raw_pcm, stderr = await asyncio.wait_for(
+            proc.communicate(input=text.encode()),
+            timeout=15.0,
+        )
+        if proc.returncode != 0:
+            log.error(f"TTS error: {stderr.decode()[:200]}")
+            return None
+        _session_tokens["tts_calls"] += 1
+        _append_usage_entry(0, 0, "tts")
+        return _pcm_to_wav(raw_pcm, sample_rate=PIPER_SAMPLE_RATE)
+    except asyncio.TimeoutError:
+        log.error("TTS timed out")
+        return None
+    except FileNotFoundError:
+        log.error("piper not found — install piper-tts and ensure it's on PATH")
+        return None
     except Exception as e:
         log.error(f"TTS error: {e}")
         return None
@@ -1084,26 +1108,22 @@ async def synthesize_speech(text: str) -> Optional[bytes]:
 
 async def generate_response(
     text: str,
-    client: anthropic.AsyncAnthropic,
+    client: AsyncGroq,
     task_mgr: ClaudeTaskManager,
     projects: list[dict],
     conversation_history: list[dict],
     last_response: str = "",
     session_summary: str = "",
 ) -> str:
-    """Generate a JARVIS response using Anthropic API."""
+    """Generate a JARVIS response using Groq."""
     now = datetime.now()
     current_time = now.strftime("%A, %B %d, %Y at %I:%M %p")
 
-    # Use cached weather
     weather_info = _ctx_cache.get("weather", "Weather data unavailable.")
-
-    # Use cached context (refreshed in background, never blocks responses)
     screen_ctx = _ctx_cache["screen"]
     calendar_ctx = _ctx_cache["calendar"]
     mail_ctx = _ctx_cache["mail"]
 
-    # Check if any lookups are in progress
     lookup_status = get_lookup_status()
 
     system = JARVIS_SYSTEM_PROMPT.format(
@@ -1121,35 +1141,27 @@ async def generate_response(
     if lookup_status:
         system += f"\n\nACTIVE LOOKUPS:\n{lookup_status}\nIf asked about progress, report this status."
 
-    # Inject relevant memories and tasks
     memory_ctx = build_memory_context(text)
     if memory_ctx:
         system += f"\n\nJARVIS MEMORY:\n{memory_ctx}"
 
-    # Three-tier memory — inject rolling summary of earlier conversation
     if session_summary:
         system += f"\n\nSESSION CONTEXT (earlier in this conversation):\n{session_summary}"
 
-    # Self-awareness — remind JARVIS of last response to avoid repetition
     if last_response:
         system += f'\n\nYOUR LAST RESPONSE (do not repeat this):\n"{last_response[:150]}"'
 
-    # Use conversation history — keep the last 20 messages for context
-    # (older conversation is captured in session_summary)
     messages = conversation_history[-20:]
-    # If the last message isn't the current user text, add it
     if not messages or messages[-1].get("content") != text:
         messages = messages + [{"role": "user", "content": text}]
 
     try:
-        response = await client.messages.create(
-            model="claude-haiku-4-5-20251001",
-            max_tokens=250,  # Extra room for [ACTION:X] tags
-            system=system,
-            messages=messages,
+        response = await client.chat.completions.create(
+            model=GROQ_MODEL,
+            max_tokens=250,
+            messages=[{"role": "system", "content": system}] + messages,
         )
-        track_usage(response)
-        return response.content[0].text
+        return response.choices[0].message.content
     except Exception as e:
         log.error(f"LLM error: {e}")
         return "Apologies, sir. I'm having trouble connecting to my language systems."
@@ -1161,7 +1173,7 @@ async def generate_response(
 
 # Shared state
 task_manager = ClaudeTaskManager(max_concurrent=3)
-anthropic_client: Optional[anthropic.AsyncAnthropic] = None
+groq_client: Optional[AsyncGroq] = None
 cached_projects: list[dict] = []
 recently_built: list[dict] = []  # [{"name": str, "path": str, "time": float}]
 dispatch_registry = DispatchRegistry()
@@ -1336,11 +1348,11 @@ return windowList
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    global anthropic_client, cached_projects
-    if ANTHROPIC_API_KEY:
-        anthropic_client = anthropic.AsyncAnthropic(api_key=ANTHROPIC_API_KEY)
+    global groq_client, cached_projects
+    if GROQ_API_KEY:
+        groq_client = AsyncGroq(api_key=GROQ_API_KEY)
     else:
-        log.warning("ANTHROPIC_API_KEY not set — LLM features disabled")
+        log.warning("GROQ_API_KEY not set — LLM features disabled")
     cached_projects = []
 
     # Start context refresh in a separate thread (never touches event loop)
@@ -1684,8 +1696,8 @@ async def _do_mail_lookup() -> str:
 
 async def _do_screen_lookup() -> str:
     """Screen describe — runs in thread."""
-    if anthropic_client:
-        return await describe_screen(anthropic_client)
+    if groq_client:
+        return await describe_screen(groq_client)
     windows = await get_active_windows()
     if windows:
         apps = set(w["app"] for w in windows)
@@ -1773,16 +1785,18 @@ async def handle_browse(text: str, target: str) -> str:
     return "Searching for that, sir."
 
 
-async def handle_research(text: str, target: str, client: anthropic.AsyncAnthropic) -> str:
-    """Deep research with Opus — write results to HTML, open in browser."""
+async def handle_research(text: str, target: str, client: AsyncGroq) -> str:
+    """Deep research with Groq — write results to HTML, open in browser."""
     try:
-        research_response = await client.messages.create(
-            model="claude-opus-4-6",
+        research_response = await client.chat.completions.create(
+            model=GROQ_MODEL,
             max_tokens=2000,
-            system=f"You are JARVIS, researching a topic for {USER_NAME}. Be thorough, organized, and cite sources where possible.",
-            messages=[{"role": "user", "content": f"Research this thoroughly:\n\n{target}"}],
+            messages=[
+                {"role": "system", "content": f"You are JARVIS, researching a topic for {USER_NAME}. Be thorough, organized, and cite sources where possible."},
+                {"role": "user", "content": f"Research this thoroughly:\n\n{target}"},
+            ],
         )
-        research_text = research_response.content[0].text
+        research_text = research_response.choices[0].message.content
 
         import html as _html
         html_content = f"""<!DOCTYPE html>
@@ -1811,14 +1825,15 @@ blockquote {{ border-left: 3px solid #0ea5e9; margin-left: 0; padding-left: 16px
         browser_name = "firefox" if "firefox" in text.lower() else "chrome"
         await open_browser(f"file://{results_file}", browser_name)
 
-        # Short voice summary via Haiku
-        summary = await client.messages.create(
-            model="claude-haiku-4-5-20251001",
+        summary = await client.chat.completions.create(
+            model=GROQ_MODEL,
             max_tokens=80,
-            system="Summarize this research in ONE sentence for voice. No markdown.",
-            messages=[{"role": "user", "content": research_text[:2000]}],
+            messages=[
+                {"role": "system", "content": "Summarize this research in ONE sentence for voice. No markdown."},
+                {"role": "user", "content": research_text[:2000]},
+            ],
         )
-        return summary.content[0].text + " Full results are in your browser, sir."
+        return summary.choices[0].message.content + " Full results are in your browser, sir."
 
     except Exception as e:
         log.error(f"Research failed: {e}")
@@ -1832,9 +1847,9 @@ blockquote {{ border-left: 3px solid #0ea5e9; margin-left: 0; padding-left: 16px
 async def _update_session_summary(
     old_summary: str,
     rotated_messages: list[dict],
-    client: anthropic.AsyncAnthropic,
+    client: AsyncGroq,
 ) -> str:
-    """Background Haiku call to update the rolling session summary."""
+    """Background Groq call to update the rolling session summary."""
     prompt = f"""Update this conversation summary to include the new messages.
 
 Current summary: {old_summary or '(start of conversation)'}
@@ -1845,15 +1860,15 @@ New messages to incorporate:
 Write an updated summary in 2-4 sentences capturing the key topics, decisions, and context. Be concise."""
 
     try:
-        response = await client.messages.create(
-            model="claude-haiku-4-5-20251001",
+        response = await client.chat.completions.create(
+            model=GROQ_MODEL,
             max_tokens=200,
             messages=[{"role": "user", "content": prompt}],
         )
-        return response.content[0].text.strip()
+        return response.choices[0].message.content.strip()
     except Exception as e:
         log.warning(f"Summary update failed: {e}")
-        return old_summary  # Keep old summary on failure
+        return old_summary
 
 
 # -- WebSocket Voice Handler -----------------------------------------------
@@ -2044,9 +2059,8 @@ async def voice_handler(ws: WebSocket):
                 # ── WORK MODE: speech → claude -p → Haiku summary → JARVIS voice ──
                 elif work_session.active:
                     if is_casual_question(user_text):
-                        # Quick chat — bypass claude -p, use Haiku
                         response_text = await generate_response(
-                            user_text, anthropic_client, task_manager,
+                            user_text, groq_client, task_manager,
                             cached_projects, history,
                             last_response=last_jarvis_response,
                             session_summary=session_summary,
@@ -2059,7 +2073,7 @@ async def voice_handler(ws: WebSocket):
                         full_response = await work_session.send(user_text)
 
                         # Detect if Claude Code is stalling (asking questions instead of building)
-                        if full_response and anthropic_client:
+                        if full_response and groq_client:
                             stall_words = ["which option", "would you prefer", "would you like me to",
                                            "before I proceed", "before proceeding", "should I",
                                            "do you want me to", "let me know", "please confirm",
@@ -2082,23 +2096,24 @@ async def voice_handler(ws: WebSocket):
                             asyncio.create_task(_execute_browse(localhost_match.group(0)))
                             log.info(f"Auto-opening {localhost_match.group(0)}")
 
-                        # Always summarize work mode responses via Haiku
-                        if full_response and anthropic_client:
+                        if full_response and groq_client:
                             try:
-                                summary = await anthropic_client.messages.create(
-                                    model="claude-haiku-4-5-20251001",
+                                summary = await groq_client.chat.completions.create(
+                                    model=GROQ_MODEL,
                                     max_tokens=100,
-                                    system=(
-                                        f"You are JARVIS reporting to the user ({USER_NAME}). Summarize what happened in 1-2 sentences. "
-                                        "Speak in first person — 'I built', 'I found', 'I set up'. "
-                                        "You are talking TO THE USER, not to a coding tool. "
-                                        "NEVER give instructions like 'go ahead and build' or 'set up the frontend' — those are NOT for the user. "
-                                        "NEVER say 'Claude Code'. NEVER output [ACTION:...] tags. "
-                                        "NEVER read out URLs. No markdown. British precision."
-                                    ),
-                                    messages=[{"role": "user", "content": f"Claude Code said:\n{full_response[:2000]}"}],
+                                    messages=[
+                                        {"role": "system", "content": (
+                                            f"You are JARVIS reporting to the user ({USER_NAME}). Summarize what happened in 1-2 sentences. "
+                                            "Speak in first person — 'I built', 'I found', 'I set up'. "
+                                            "You are talking TO THE USER, not to a coding tool. "
+                                            "NEVER give instructions like 'go ahead and build' or 'set up the frontend' — those are NOT for the user. "
+                                            "NEVER say 'Claude Code'. NEVER output [ACTION:...] tags. "
+                                            "NEVER read out URLs. No markdown. British precision."
+                                        )},
+                                        {"role": "user", "content": f"Claude Code said:\n{full_response[:2000]}"},
+                                    ],
                                 )
-                                response_text = summary.content[0].text
+                                response_text = summary.choices[0].message.content
                             except Exception:
                                 response_text = full_response[:200]
                         else:
@@ -2146,11 +2161,11 @@ async def voice_handler(ws: WebSocket):
                         else:
                             response_text = "Understood, sir."
                     else:
-                        if not anthropic_client:
+                        if not groq_client:
                             response_text = "API key not configured."
                         else:
                             response_text = await generate_response(
-                                user_text, anthropic_client, task_manager,
+                                user_text, groq_client, task_manager,
                                 cached_projects, history,
                                 last_response=last_jarvis_response,
                                 session_summary=session_summary,
@@ -2303,11 +2318,11 @@ async def voice_handler(ws: WebSocket):
                     messages_since_last_summary = 0
                     # Get messages that are about to be rotated out
                     rotated = history[:-20] if len(history) > 20 else []
-                    if rotated and anthropic_client:
+                    if rotated and groq_client:
                         async def _do_summary():
                             nonlocal session_summary, summary_update_pending
                             session_summary = await _update_session_summary(
-                                session_summary, rotated, anthropic_client
+                                session_summary, rotated, groq_client
                             )
                             summary_update_pending = False
                         asyncio.create_task(_do_summary())
@@ -2315,8 +2330,8 @@ async def voice_handler(ws: WebSocket):
                         summary_update_pending = False
 
                 # Extract memories in background (doesn't block response)
-                if anthropic_client and len(user_text) > 15:
-                    asyncio.create_task(extract_memories(user_text, response_text, anthropic_client))
+                if groq_client and len(user_text) > 15:
+                    asyncio.create_task(extract_memories(user_text, response_text, groq_client))
 
                 # TTS
                 tts = strip_markdown_for_tts(response_text)
@@ -2413,42 +2428,24 @@ class PreferencesUpdate(BaseModel):
 
 @app.post("/api/settings/keys")
 async def api_settings_keys(body: KeyUpdate):
-    allowed = {"ANTHROPIC_API_KEY", "FISH_API_KEY", "FISH_VOICE_ID", "USER_NAME", "HONORIFIC", "CALENDAR_ACCOUNTS"}
+    allowed = {"GROQ_API_KEY", "USER_NAME", "HONORIFIC", "CALENDAR_ACCOUNTS", "PIPER_MODEL", "PIPER_SAMPLE_RATE"}
     if body.key_name not in allowed:
         return JSONResponse({"success": False, "error": "Invalid key name"}, status_code=400)
     _write_env_key(body.key_name, body.key_value)
     return {"success": True}
 
-@app.post("/api/settings/test-anthropic")
-async def api_test_anthropic(body: KeyTest):
-    key = body.key_value or os.getenv("ANTHROPIC_API_KEY", "")
+@app.post("/api/settings/test-groq")
+async def api_test_groq(body: KeyTest):
+    key = body.key_value or os.getenv("GROQ_API_KEY", "")
     if not key:
         return {"valid": False, "error": "No key provided"}
     try:
-        client = anthropic.AsyncAnthropic(api_key=key)
-        await client.messages.create(model="claude-haiku-4-5-20251001", max_tokens=10, messages=[{"role": "user", "content": "Hi"}])
+        client = AsyncGroq(api_key=key)
+        await client.chat.completions.create(
+            model=GROQ_MODEL, max_tokens=10,
+            messages=[{"role": "user", "content": "Hi"}],
+        )
         return {"valid": True}
-    except Exception as e:
-        return {"valid": False, "error": str(e)[:200]}
-
-@app.post("/api/settings/test-fish")
-async def api_test_fish(body: KeyTest):
-    key = body.key_value or os.getenv("FISH_API_KEY", "")
-    if not key:
-        return {"valid": False, "error": "No key provided"}
-    try:
-        async with httpx.AsyncClient(timeout=10.0) as client:
-            resp = await client.post(
-                "https://api.fish.audio/v1/tts",
-                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-                json={"text": "test", "reference_id": FISH_VOICE_ID},
-            )
-            if resp.status_code in (200, 201):
-                return {"valid": True}
-            elif resp.status_code == 401:
-                return {"valid": False, "error": "Invalid API key"}
-            else:
-                return {"valid": False, "error": f"HTTP {resp.status_code}"}
     except Exception as e:
         return {"valid": False, "error": str(e)[:200]}
 
@@ -2479,9 +2476,7 @@ async def api_settings_status():
         "server_port": 8340,
         "uptime_seconds": int(time.time() - _session_start),
         "env_keys_set": {
-            "anthropic": bool(env_dict.get("ANTHROPIC_API_KEY", "").strip() and env_dict.get("ANTHROPIC_API_KEY", "") != "your-anthropic-api-key-here"),
-            "fish_audio": bool(env_dict.get("FISH_API_KEY", "").strip() and env_dict.get("FISH_API_KEY", "") != "your-fish-audio-api-key-here"),
-            "fish_voice_id": bool(env_dict.get("FISH_VOICE_ID", "").strip()),
+            "groq": bool(env_dict.get("GROQ_API_KEY", "").strip() and env_dict.get("GROQ_API_KEY", "") != "your-groq-api-key-here"),
             "user_name": env_dict.get("USER_NAME", ""),
         },
     }

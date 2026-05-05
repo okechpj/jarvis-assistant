@@ -117,12 +117,13 @@ export function createOrb(canvas: HTMLCanvasElement): Orb {
   let freqData = new Uint8Array(64);
   let bass = 0, mid = 0;
 
-  const clock = new THREE.Clock();
+  const timer = new THREE.Timer();
 
   function animate() {
     if (destroyed) return;
     requestAnimationFrame(animate);
-    const t = clock.getElapsedTime();
+    timer.update();
+    const t = timer.getElapsed();
 
     switch (state) {
       case "idle":

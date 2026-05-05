@@ -52,7 +52,7 @@ const WS_URL = `${wsProto}//${window.location.host}/ws/voice`;
 const socket = createSocket(WS_URL);
 
 const audioPlayer = createAudioPlayer();
-orb.setAnalyser(audioPlayer.getAnalyser());
+// Orb analyser connected after first user gesture (browser autoplay policy)
 
 function transition(newState: State) {
   if (newState === currentState) return;
@@ -156,17 +156,23 @@ setTimeout(() => {
 
 // Resume AudioContext on ANY user interaction (browser autoplay policy)
 function ensureAudioContext() {
-  const ctx = audioPlayer.getAnalyser().context as AudioContext;
-  if (ctx.state === "suspended") {
-    ctx.resume().then(() => console.log("[audio] context resumed"));
+  const analyser = audioPlayer.getAnalyser();
+  if (analyser) {
+    // Context already exists — just resume if suspended
+    const ctx = analyser.context as AudioContext;
+    if (ctx.state === "suspended") ctx.resume().then(() => console.log("[audio] context resumed"));
+  } else {
+    // First gesture — enqueue a silent buffer to initialise the context,
+    // then wire the analyser to the orb
+    audioPlayer.enqueue(btoa(String.fromCharCode(...new Uint8Array(44)))).then(() => {
+      const a = audioPlayer.getAnalyser();
+      if (a) orb.setAnalyser(a);
+    });
   }
 }
 document.addEventListener("click", ensureAudioContext);
 document.addEventListener("touchstart", ensureAudioContext);
 document.addEventListener("keydown", ensureAudioContext, { once: true });
-
-// Try to resume audio context on load
-ensureAudioContext();
 
 // ---------------------------------------------------------------------------
 // UI Controls
